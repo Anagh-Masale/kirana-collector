@@ -11,7 +11,7 @@ concurrency:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04   # pinned: ubuntu-latest naya OS aate hi browser deps toot sakte hain
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -21,7 +21,15 @@ jobs:
       - name: Install browser
         run: |
           pip install -q playwright==1.49.1
-          python -m playwright install --with-deps chromium > /dev/null
+          # Microsoft ka apt repo kabhi-kabhi 403 deta hai — hamein uski zaroorat nahi, hata do
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft*.list || true
+          ok=0
+          for i in 1 2 3; do
+            if python -m playwright install --with-deps chromium > /dev/null; then ok=1; break; fi
+            echo "deps install try $i fail — 10s baad dobara"; sleep 10
+          done
+          # deps phir bhi fail ho to sirf browser lo (runner me zyaadatar libs pehle se hoti hain)
+          if [ "$ok" != 1 ]; then python -m playwright install chromium; fi
       - name: Check portal
         env:
           WORKER_URL: ${{ secrets.WORKER_URL }}
