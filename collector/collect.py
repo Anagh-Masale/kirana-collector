@@ -191,10 +191,18 @@ def grab_shot():
 
 def page_debug(page):
     try:
-        txt = re.sub(r"\s+", " ", page.inner_text("body", timeout=5000))[:250]
+        txt = re.sub(r"\s+", " ", page.inner_text("body", timeout=5000))[:1200]
     except Exception:
         txt = "?"
-    return f"URL: {page.url} | Page text: {txt}"
+    try:
+        tabs = " / ".join(re.sub(r"\s+", " ", t).strip() for t in page.locator('[role="tab"]').all_inner_texts()[:20])
+    except Exception:
+        tabs = "?"
+    try:
+        nrows = page.locator("table tbody tr").count()
+    except Exception:
+        nrows = "?"
+    return f"URL: {page.url} | rows: {nrows} | tabs: {tabs} | Page text: {txt}"
 
 
 def parse_tabs(text):
@@ -203,6 +211,30 @@ def parse_tabs(text):
         m = re.fullmatch(r"\s*([A-Za-z][A-Za-z _/-]*?)\s*\|\s*(\d+)\s*", l)
         if m:
             counts[nice(m.group(1))] = int(m.group(2))
+    return counts
+
+
+TAB_RE = re.compile(r"^\s*([A-Za-z][A-Za-z _/-]*?)\s*(?:\||:|\(|\n)?\s*\(?\s*(\d+)\s*\)?\s*$")
+
+
+def read_counts(page):
+    """Status tabs ke counts. Pehle purana 'Label | 12' format, phir tab elements (KC ka UI badalta rehta hai)."""
+    counts = parse_tabs(page.inner_text("body"))
+    if counts:
+        return counts
+    for sel in ['[role="tab"]', ".MuiTab-root", ".ant-tabs-tab", "[class*='tab' i] button"]:
+        try:
+            for t in page.locator(sel).all_inner_texts():
+                m = TAB_RE.match(re.sub(r"[ \t]+", " ", t.strip()))
+                if m:
+                    counts[nice(m.group(1))] = int(m.group(2))
+        except Exception:
+            pass
+        if counts:
+            break
+    for k in list(counts):  # "All orders" -> "All"
+        if k != "All" and re.match(r"(?i)^all\b", k) and "All" not in counts:
+            counts["All"] = counts.pop(k)
     return counts
 
 
@@ -288,16 +320,24 @@ def main():
                     api("/api/ingest", {"error": "Orders page par login maanga (session expire).", "error_code": "SESSION"})
                     browser.close(); return
                 time.sleep(1.5)
-                counts = parse_tabs(page.inner_text("body"))
+                counts = read_counts(page)
                 rows_ok = page.locator("table tbody tr").count() > 0 or counts.get("All", 1) == 0
                 if counts and rows_ok:
                     break
-            if not counts or not (page.locator("table tbody tr").count() > 0 or counts.get("All", 1) == 0):
+                if rows_ok and attempt == 1:
+                    break
+            has_rows = page.locator("table tbody tr").count() > 0
+            if not (has_rows or counts.get("All", 1) == 0):
                 grab_shot()
                 raise RuntimeError("Orders list 2 try mein load nahi hui (galat data bhejne se behtar ruk gaye). " + page_debug(page))
+            derive_counts = not counts  # orders aaye par tabs ke counts nahi padh paaye: orders se gin lenge
+            if derive_counts:
+                print("warn: status tabs ke counts nahi mile — orders se ginenge. " + page_debug(page)[:600])
 
             orders, seen = [], set()
+            pages_read = 0
             for _ in range(MAX_PAGES):
+                pages_read += 1
                 first = page.locator("table tbody tr").first.inner_text() if page.locator("table tbody tr").count() else ""
                 for o in read_rows(page):
                     if o["id"] not in seen:
@@ -310,6 +350,17 @@ def main():
                     if cur != first:
                         break
                 settle(page, timeout=15000)
+            if derive_counts:
+                if pages_read >= MAX_PAGES:
+                    grab_shot()
+                    raise RuntimeError("Status counts nahi mile aur orders " + str(MAX_PAGES) + "+ pages ke hain — adhoora data nahi bhejenge. " + page_debug(page))
+                if not orders:
+                    grab_shot()
+                    raise RuntimeError("Orders table me koi order nahi padh paaye (columns badle?). " + page_debug(page))
+                counts = {"All": len(orders)}
+                for o in orders:
+                    if o["status"]:
+                        counts[o["status"]] = counts.get(o["status"], 0) + 1
 
         except Exception:
             grab_shot()
